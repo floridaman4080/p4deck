@@ -23,6 +23,10 @@ class P4DeckState : BaseState() {
     var diffSymbolColors by property(true)
     /** Marks every occurrence of the identifier under the caret on both sides of a diff. */
     var diffCaretOccurrences by property(true)
+    /** Shows an embedded diff preview pane on the right side of the tool window when selecting a file. */
+    var showDiffPreview by property(true)
+    /** Double-clicking a file in the change tree opens the local source file instead of a diff tab. */
+    var doubleClickOpensSource by property(true)
 }
 
 @Service(Service.Level.APP)

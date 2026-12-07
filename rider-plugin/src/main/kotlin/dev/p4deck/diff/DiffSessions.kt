@@ -52,6 +52,8 @@ data class P4DeckDiffInfo(
     val file: ChangeFile,
     /** The left side when it is not the changelist's own base (Compare with Revision). */
     val base: String? = null,
+    /** True when shown in the tool window's embedded preview pane rather than an editor diff tab. */
+    val isPreview: Boolean = false,
 ) {
     val sessionKey: String get() = "${details.kind}:${details.change.number}:${details.change.client}" + (base?.let { ":$it" } ?: "")
 
@@ -370,7 +372,7 @@ class P4DeckDiffExtension : DiffExtension() {
         val project = context.project ?: return
         val editors = sideEditors(viewer).values.toList()
         if (editors.isEmpty()) return
-        DiffSessions.getInstance(project).viewerCreated(info, viewer, request)
+        if (!info.isPreview) DiffSessions.getInstance(project).viewerCreated(info, viewer, request)
         val settings = P4DeckSettings.getInstance().state
         if (ScopeScanner.supports(info.file.fileName)) {
             // Rider's own symbol colors reach the workspace side of a pending change once Rider has

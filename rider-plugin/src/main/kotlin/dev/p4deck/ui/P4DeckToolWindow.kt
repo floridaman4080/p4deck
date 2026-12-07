@@ -1,8 +1,13 @@
 package dev.p4deck.ui
 
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
@@ -16,6 +21,7 @@ import dev.p4deck.query.ChangeFilter
 import dev.p4deck.review.ReviewDocument
 import dev.p4deck.review.ReviewPanel
 import dev.p4deck.review.ReviewStore
+import dev.p4deck.settings.P4DeckSettings
 
 const val TOOL_WINDOW_ID = "P4Deck"
 
@@ -66,6 +72,38 @@ class P4DeckToolWindowFactory : ToolWindowFactory, DumbAware {
                 (event.content.component as? SubmittedPanel)?.loadOnce()
             }
         })
+        toolWindow.setAdditionalGearActions(gearActions(project))
+    }
+
+    private fun gearActions(project: Project): DefaultActionGroup = DefaultActionGroup().apply {
+        add(DiffPreviewToggle(project))
+        add(DefaultActionGroup("Show on Double-Click", true).apply {
+            add(object : DumbAwareToggleAction("Diff") {
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+                override fun isSelected(e: AnActionEvent) = !P4DeckSettings.getInstance().state.doubleClickOpensSource
+                override fun setSelected(e: AnActionEvent, state: Boolean) {
+                    if (state) P4DeckSettings.getInstance().state.doubleClickOpensSource = false
+                }
+            })
+            add(object : DumbAwareToggleAction("Source") {
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+                override fun isSelected(e: AnActionEvent) = P4DeckSettings.getInstance().state.doubleClickOpensSource
+                override fun setSelected(e: AnActionEvent, state: Boolean) {
+                    if (state) P4DeckSettings.getInstance().state.doubleClickOpensSource = true
+                }
+            })
+        })
+    }
+}
+
+/** Toolbar and gear-menu toggle for the embedded right-hand diff preview pane. */
+internal class DiffPreviewToggle(private val project: Project) :
+    DumbAwareToggleAction("Show Diff Preview", "Show the selected file's diff on the right side of the tool window", AllIcons.Actions.PreviewDetails) {
+    override fun getActionUpdateThread() = ActionUpdateThread.EDT
+    override fun isSelected(e: AnActionEvent) = P4DeckSettings.getInstance().state.showDiffPreview
+    override fun setSelected(e: AnActionEvent, state: Boolean) {
+        P4DeckSettings.getInstance().state.showDiffPreview = state
+        P4DeckUi.getInstance(project).syncDiffPreview()
     }
 }
 
@@ -114,6 +152,13 @@ class P4DeckUi(private val project: Project) {
     fun showSubmitted(filter: ChangeFilter) = withToolWindow { toolWindow ->
         submittedContent?.let { toolWindow.contentManager.setSelectedContent(it, true) }
         submitted?.setFilterAndApply(filter)
+    }
+
+    /** Updates the embedded diff preview pane visibility across all change tabs. */
+    fun syncDiffPreview() {
+        pending?.updateDiffPreview()
+        submitted?.updateDiffPreview()
+        lookup?.updateDiffPreview()
     }
 
     companion object {

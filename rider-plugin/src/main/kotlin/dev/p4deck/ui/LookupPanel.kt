@@ -11,7 +11,9 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.SimpleToolWindowPanel
+import com.intellij.openapi.util.Disposer
 import com.intellij.ui.JBSplitter
+import com.intellij.ui.OnePixelSplitter
 import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.components.JBTextArea
@@ -23,6 +25,7 @@ import dev.p4deck.p4.ChangeKind
 import dev.p4deck.p4.Changelist
 import dev.p4deck.p4.P4Service
 import dev.p4deck.p4.WorkspaceListener
+import dev.p4deck.settings.P4DeckSettings
 import dev.p4deck.util.notifyError
 import java.awt.BorderLayout
 import java.awt.event.KeyAdapter
@@ -66,8 +69,11 @@ class LookupPanel(private val project: Project) : SimpleToolWindowPanel(true, tr
         border = JBUI.Borders.empty(6)
         emptyText.text = "Select a changelist to see its description"
     }
+    private val diffPreview = DiffPreviewPanel(project, tree)
+    private val previewSplitter = OnePixelSplitter(false, "p4deck.diffPreview.proportion.lookup", 0.35f)
 
     init {
+        Disposer.register(this, diffPreview)
         val group = DefaultActionGroup().apply {
             add(DumbAwareAction.create("Look Up Changelist", AllIcons.Actions.Find) { focusInput() })
             add(SortAction(ChangeSort.entries, { sort }) {
@@ -81,6 +87,7 @@ class LookupPanel(private val project: Project) : SimpleToolWindowPanel(true, tr
             add(DumbAwareAction.create("Remove from Lookup", AllIcons.General.Remove) { removeSelected() })
             add(DumbAwareAction.create("Clear Lookup", AllIcons.Actions.GC) { clear() })
             addSeparator()
+            add(DiffPreviewToggle(project))
             add(DumbAwareAction.create("Expand All", AllIcons.Actions.Expandall) { tree.expandAll() })
             add(DumbAwareAction.create("Collapse All", AllIcons.Actions.Collapseall) { TreeUtil.collapseAll(tree.component, 0) })
         }
@@ -99,13 +106,16 @@ class LookupPanel(private val project: Project) : SimpleToolWindowPanel(true, tr
             firstComponent = ScrollPaneFactory.createScrollPane(tree.component, true)
             secondComponent = ScrollPaneFactory.createScrollPane(description, true)
         }
-        setContent(JPanel(BorderLayout()).apply {
+        val leftPane = JPanel(BorderLayout()).apply {
             add(JPanel(BorderLayout()).apply {
                 border = JBUI.Borders.empty(2, 4)
                 add(input, BorderLayout.CENTER)
             }, BorderLayout.NORTH)
             add(splitter, BorderLayout.CENTER)
-        })
+        }
+        previewSplitter.firstComponent = leftPane
+        updateDiffPreview()
+        setContent(previewSplitter)
 
         entries += load()
         rebuild()
@@ -113,6 +123,12 @@ class LookupPanel(private val project: Project) : SimpleToolWindowPanel(true, tr
         project.messageBus.connect(this).subscribe(WorkspaceListener.TOPIC, WorkspaceListener {
             ApplicationManager.getApplication().invokeLater({ rebuild(keepDetails = false) }, project.disposed)
         })
+    }
+
+    fun updateDiffPreview() {
+        val show = P4DeckSettings.getInstance().state.showDiffPreview
+        previewSplitter.secondComponent = if (show) diffPreview.component else null
+        diffPreview.active = show
     }
 
     fun focusInput() {

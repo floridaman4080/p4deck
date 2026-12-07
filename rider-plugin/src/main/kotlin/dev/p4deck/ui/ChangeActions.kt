@@ -6,9 +6,6 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonShortcuts
 import com.intellij.openapi.actionSystem.DefaultActionGroup
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.fileEditor.OpenFileDescriptor
-import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
@@ -16,14 +13,11 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.testFramework.LightVirtualFile
 import dev.p4deck.diff.RevisionDiffs
 import dev.p4deck.p4.ChangeDetails
 import dev.p4deck.p4.ChangeFile
 import dev.p4deck.p4.ChangeKind
 import dev.p4deck.p4.Changelist
-import dev.p4deck.p4.P4Exception
 import dev.p4deck.p4.P4Ops
 import dev.p4deck.p4.P4Service
 import dev.p4deck.query.ChangeFilter
@@ -52,11 +46,11 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
 
     fun group(): DefaultActionGroup = DefaultActionGroup().apply {
         add(action("Show Diff", AllIcons.Actions.Diff, { change != null }) { tree.showDiff() })
-        add(action("Open Source File", AllIcons.Actions.EditSource, { tree.selectedFiles().isNotEmpty() }) { openFiles() }.also {
+        add(action("Open Source File", AllIcons.Actions.EditSource, { tree.selectedFiles().isNotEmpty() }) { tree.openSelectedFiles() }.also {
             it.registerCustomShortcutSet(CommonShortcuts.getEditSource(), tree.component)
         })
         add(action("Compare with Revision…", AllIcons.Actions.Diff, { revisionCompareTarget() != null }) { compareWithRevision() })
-        add(action("Open This Revision (Read-only)", AllIcons.Actions.Preview, { tree.selectedFiles().size == 1 && revisionSpec() != null }) { openRevision() })
+        add(action("Open This Revision (Read-only)", AllIcons.Actions.Preview, { tree.selectedFiles().size == 1 && tree.selectedRevisionSpec() != null }) { openRevision() })
         add(action("Changelist Details…", AllIcons.Actions.Properties, { change != null }) { showDetails() })
         add(action("Add to Lookup", AllIcons.Actions.Find, { change != null }) {
             P4DeckUi.getInstance(project).showInLookup(change!!)
@@ -262,55 +256,9 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
         p4("Deleting change $n") { ops -> ops.deleteChange(n) }
     }
 
-    /** Opens the workspace files of the selection; a file outside the workspace opens at its revision instead. */
-    private fun openFiles() {
-        val files = tree.selectedFiles()
-        val fallback = revisionSpec()
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val paths = service.localPaths(files.map { it.file.depotPath })
-            ApplicationManager.getApplication().invokeLater {
-                files.forEachIndexed { i, node ->
-                    val vFile = paths[node.file.depotPath]?.let { LocalFileSystem.getInstance().refreshAndFindFileByPath(it.replace('\\', '/')) }
-                    when {
-                        vFile != null -> OpenFileDescriptor(project, vFile).navigate(i == files.lastIndex)
-                        files.size == 1 && fallback != null -> openRevision(node.file, fallback)
-                        else -> notifyError(project, "Cannot open ${node.file.fileName}", P4Exception("${node.file.depotPath} is not in this workspace"))
-                    }
-                }
-            }
-        }
-    }
-
-    /** The revision a file has in this changelist: the submitted or shelved content, or the base of a pending edit. */
-    private fun revisionSpec(): String? {
-        val node = tree.selectedFiles().singleOrNull() ?: return null
-        val f = node.file
-        return when (node.changeNode?.details?.kind) {
-            ChangeKind.SUBMITTED -> if (f.isDelete || f.rev <= 0) null else "${f.depotPath}#${f.rev}"
-            ChangeKind.SHELVED -> if (f.isDelete) null else "${f.depotPath}@=${node.changeNode?.change?.number}"
-            ChangeKind.PENDING_LOCAL, ChangeKind.PENDING_REMOTE -> if (f.rev > 0) "${f.depotPath}#${f.rev}" else null
-            null -> null
-        }
-    }
-
     private fun openRevision() {
         val f = tree.selectedFiles().singleOrNull()?.file ?: return
-        openRevision(f, revisionSpec() ?: return)
-    }
-
-    private fun openRevision(f: ChangeFile, spec: String) {
-        object : Task.Backgroundable(project, "Fetching $spec", true) {
-            var bytes = ByteArray(0)
-            override fun run(indicator: ProgressIndicator) { bytes = service.client.print(spec) }
-            override fun onSuccess() {
-                val name = "${f.fileName} ${spec.removePrefix(f.depotPath)}"
-                val fileType = FileTypeManager.getInstance().getFileTypeByFileName(f.fileName)
-                val vFile = LightVirtualFile(name, fileType, String(bytes, Charsets.UTF_8).replace("\r\n", "\n"))
-                vFile.isWritable = false
-                OpenFileDescriptor(project, vFile).navigate(true)
-            }
-            override fun onThrowable(error: Throwable) = notifyError(project, "Cannot fetch $spec", error)
-        }.queue()
+        tree.openRevision(f, tree.selectedRevisionSpec() ?: return)
     }
 
     /** The file and its changelist for Compare with Revision: a text file with content on the right side. */

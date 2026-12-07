@@ -2,8 +2,13 @@ package dev.p4deck.ui
 
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileTypes.FileTypeManager
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.testFramework.LightVirtualFile
 import com.intellij.ui.ColoredTreeCellRenderer
 import com.intellij.ui.DoubleClickListener
 import com.intellij.ui.JBColor
@@ -17,9 +22,12 @@ import dev.p4deck.p4.ChangeDetails
 import dev.p4deck.p4.ChangeFile
 import dev.p4deck.p4.ChangeKind
 import dev.p4deck.p4.Changelist
+import dev.p4deck.p4.P4Exception
 import dev.p4deck.p4.P4Service
+import dev.p4deck.settings.P4DeckSettings
 import dev.p4deck.swarm.SwarmReview
 import dev.p4deck.swarm.SwarmService
+import dev.p4deck.util.notifyError
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
@@ -83,7 +91,7 @@ class ChangeTree(private val project: Project) {
         object : DoubleClickListener() {
             override fun onDoubleClick(event: MouseEvent): Boolean {
                 val node = component.getPathForLocation(event.x, event.y)?.lastPathComponent
-                if (node is FileNode) { showDiff(); return true }
+                if (node is FileNode) { activateSelectedFile(); return true }
                 if (node is ChangeNode) onChangeDoubleClick?.let { it(node); return true }
                 return false
             }
@@ -91,7 +99,7 @@ class ChangeTree(private val project: Project) {
         component.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
                 if (e.keyCode == KeyEvent.VK_ENTER && component.selectionPath?.lastPathComponent is FileNode) {
-                    showDiff()
+                    activateSelectedFile()
                     e.consume()
                 }
             }
@@ -176,6 +184,60 @@ class ChangeTree(private val project: Project) {
             return
         }
         ChangeDiffs.show(project, details, selectedFiles().firstOrNull()?.file)
+    }
+
+    /** Runs the configured double-click / Enter action on a file node (open local source or open diff). */
+    fun activateSelectedFile() {
+        if (P4DeckSettings.getInstance().state.doubleClickOpensSource) openSelectedFiles() else showDiff()
+    }
+
+    /** Opens the workspace files of the selection; a file outside the workspace opens at its revision instead. */
+    fun openSelectedFiles() {
+        val files = selectedFiles()
+        if (files.isEmpty()) return
+        val service = P4Service.getInstance(project)
+        val fallback = selectedRevisionSpec()
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val paths = service.localPaths(files.map { it.file.depotPath })
+            ApplicationManager.getApplication().invokeLater({
+                files.forEachIndexed { i, node ->
+                    val vFile = paths[node.file.depotPath]?.let { LocalFileSystem.getInstance().refreshAndFindFileByPath(it.replace('\\', '/')) }
+                    when {
+                        vFile != null -> OpenFileDescriptor(project, vFile).navigate(i == files.lastIndex)
+                        files.size == 1 && fallback != null -> openRevision(node.file, fallback)
+                        else -> notifyError(project, "Cannot open ${node.file.fileName}", P4Exception("${node.file.depotPath} is not in this workspace"))
+                    }
+                }
+            }, project.disposed)
+        }
+    }
+
+    /** The revision a single selected file has in its changelist: submitted/shelved content, or the base of a pending edit. */
+    fun selectedRevisionSpec(): String? {
+        val node = selectedFiles().singleOrNull() ?: return null
+        val f = node.file
+        return when (node.changeNode?.details?.kind) {
+            ChangeKind.SUBMITTED -> if (f.isDelete || f.rev <= 0) null else "${f.depotPath}#${f.rev}"
+            ChangeKind.SHELVED -> if (f.isDelete) null else "${f.depotPath}@=${node.changeNode?.change?.number}"
+            ChangeKind.PENDING_LOCAL, ChangeKind.PENDING_REMOTE -> if (f.rev > 0) "${f.depotPath}#${f.rev}" else null
+            null -> null
+        }
+    }
+
+    fun openRevision(f: ChangeFile, spec: String) {
+        val service = P4Service.getInstance(project)
+        object : Task.Backgroundable(project, "Fetching $spec", true) {
+            var bytes = ByteArray(0)
+            override fun run(indicator: ProgressIndicator) { bytes = service.client.print(spec) }
+            override fun onSuccess() {
+                val name = "${f.fileName} ${spec.removePrefix(f.depotPath)}"
+                val fileType = FileTypeManager.getInstance().getFileTypeByFileName(f.fileName)
+                val vFile = LightVirtualFile(name, fileType, String(bytes, Charsets.UTF_8).replace("\r\n", "\n"))
+                vFile.isWritable = false
+                OpenFileDescriptor(project, vFile).navigate(true)
+            }
+            override fun onThrowable(error: Throwable) = notifyError(project, "Cannot fetch $spec", error)
+        }.queue()
     }
 
     private fun expandedNumbers(): Set<String> =

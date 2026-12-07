@@ -14,6 +14,8 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.SimpleToolWindowPanel
+import com.intellij.openapi.util.Disposer
+import com.intellij.ui.OnePixelSplitter
 import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
@@ -51,8 +53,11 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
     var filter: ChangeFilter = FilterBar.fromJson(props.getValue("p4deck.filter.$key"))
         private set
     private val filterBar = FilterBar(filter) { applyFilter(it) }.apply { isVisible = !filter.isEmpty }
+    private val diffPreview = DiffPreviewPanel(project, tree)
+    private val previewSplitter = OnePixelSplitter(false, "p4deck.diffPreview.proportion.$key", 0.35f)
 
     protected fun init(extraActions: List<AnAction>) {
+        Disposer.register(this, diffPreview)
         val group = DefaultActionGroup().apply {
             add(DumbAwareAction.create("Refresh", AllIcons.Actions.Refresh) { refresh() })
             add(SearchToggle())
@@ -60,6 +65,7 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
             addSeparator()
             extraActions.forEach(::add)
             addSeparator()
+            add(DiffPreviewToggle(project))
             add(DumbAwareAction.create("Expand All", AllIcons.Actions.Expandall) { tree.expandAll() })
             add(DumbAwareAction.create("Collapse All", AllIcons.Actions.Collapseall) { TreeUtil.collapseAll(tree.component, 0) })
         }
@@ -73,10 +79,18 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
             add(ScrollPaneFactory.createScrollPane(tree.component, true), BorderLayout.CENTER)
             add(status, BorderLayout.SOUTH)
         }
-        setContent(body)
+        previewSplitter.firstComponent = body
+        updateDiffPreview()
+        setContent(previewSplitter)
         project.messageBus.connect(this).subscribe(WorkspaceListener.TOPIC, WorkspaceListener {
             ApplicationManager.getApplication().invokeLater({ onWorkspaceChanged() }, project.disposed)
         })
+    }
+
+    fun updateDiffPreview() {
+        val show = P4DeckSettings.getInstance().state.showDiffPreview
+        previewSplitter.secondComponent = if (show) diffPreview.component else null
+        diffPreview.active = show
     }
 
     fun setFilterAndApply(newFilter: ChangeFilter) {
